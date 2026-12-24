@@ -1244,19 +1244,22 @@ const Cocktails = {
           page++;
         } while (page <= last && page <= this.MAX_PAGES);
       }
-      const makeable = new Set(shelfItems.map((c) => c.id));
-      document.querySelectorAll('#cocktail-list .cocktail-card').forEach((card) => {
-        const can = makeable.has(Number(card.dataset.id));
-        card
-          .querySelector('.cocktail-thumb-wrap')
-          .insertAdjacentHTML(
-            'beforeend',
-            `<span class="card-shelf-badge ${can ? 'can-make' : 'cannot-make'}">${can ? '✓ Can make' : '✕ Missing'}</span>`
-          );
-      });
+      this._addShelfBadges(el('cocktail-list'), new Set(shelfItems.map((c) => c.id)));
     } catch (e) {
       /* silent — no badge is better than a wrong one */
     }
+  },
+
+  _addShelfBadges(grid, makeable) {
+    grid.querySelectorAll('.cocktail-card').forEach((card) => {
+      const can = makeable.has(Number(card.dataset.id));
+      card
+        .querySelector('.cocktail-thumb-wrap')
+        .insertAdjacentHTML(
+          'beforeend',
+          `<span class="card-shelf-badge ${can ? 'can-make' : 'cannot-make'}">${can ? '✓ Can make' : '✕ Missing'}</span>`
+        );
+    });
   },
 
   // With Shelf only on, tell the user how many more matches it is hiding.
@@ -1988,6 +1991,7 @@ const Favorites = {
   sortBy: 'name',
   sortDir: 'asc',
   _allItems: [],
+  _seq: 0,
 
   toggleShelf() {
     this.shelfOnly = !this.shelfOnly;
@@ -2017,19 +2021,36 @@ const Favorites = {
     }
   },
 
+  // Ids of every cocktail the shelf covers.
+  async _makeableIds() {
+    const ids = new Set();
+    let page = 1,
+      last = 1;
+    do {
+      const d = await get('/api/cocktails', { 'filter[on_shelf]': true, per_page: 500, page });
+      (d.data || []).forEach((c) => ids.add(c.id));
+      last = d.meta?.last_page || 1;
+      page++;
+    } while (page <= last);
+    return ids;
+  },
+
+  // A sequence guard stops a render that a newer one superseded.
   async _render() {
+    const seq = ++this._seq;
     const grid = el('favorites-list');
     const empty = el('favorites-empty');
     let items = [...this._allItems];
+    const makeable = items.length ? this._makeableIds() : null;
 
     if (this.shelfOnly && items.length) {
       try {
-        const d = await get('/api/cocktails', { 'filter[on_shelf]': true, per_page: 500 });
-        const shelfIds = new Set((d.data || []).map((c) => c.id));
+        const shelfIds = await makeable;
         items = items.filter((c) => shelfIds.has(c.id));
       } catch (e) {
         /* fall back to unfiltered on error */
       }
+      if (seq !== this._seq) return;
     }
 
     if (!items.length) {
@@ -2049,8 +2070,15 @@ const Favorites = {
 
     empty.classList.add('hidden');
     grid.innerHTML = items.map((c) => Cocktails._card(c)).join('');
+    // Badge when the ids arrive; no badge is better than a wrong one.
+    makeable
+      .then((ids) => {
+        if (seq === this._seq) Cocktails._addShelfBadges(grid, ids);
+      })
+      .catch(() => {});
 
     await Cocktails._enrichCards(items);
+    if (seq !== this._seq) return;
 
     if (this.sortBy === 'rating') {
       const cards = [...grid.children];
