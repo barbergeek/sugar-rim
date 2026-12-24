@@ -824,6 +824,7 @@ select.text-input option {
 }
 .form-row .form-group {
   flex: 1;
+  min-width: 0;
 }
 .ing-form-img-wrap {
   display: flex;

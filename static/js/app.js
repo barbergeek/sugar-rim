@@ -2260,27 +2260,70 @@ const Ingredients = {
   },
 
   showCreate() {
-    this._showForm(null);
+    return this._openForm(null);
   },
 
-  async showEdit(id) {
-    const cached = this._cache.get(id);
-    if (cached) {
-      this._showForm(cached);
-      return;
-    }
+  showEdit(id) {
+    return this._openForm(id);
+  },
+
+  async _openForm(id) {
     Modal.open('Loading…', '<div class="loading-row"><div class="spinner"></div></div>', '');
     try {
-      const d = await get(`/api/ingredients/${id}`);
-      this._cache.set(id, d.data);
-      this._showForm(d.data);
+      const [d, all] = await Promise.all([
+        id ? get(`/api/ingredients/${id}`) : null,
+        this._loadAll(),
+      ]);
+      if (d) this._cache.set(id, d.data);
+      this._showForm(d?.data || null, all);
     } catch (e) {
       Modal.close();
       Toast.err(e.message);
     }
   },
 
-  _showForm(i) {
+  async _loadAll() {
+    let items = [],
+      page = 1,
+      last = 1;
+    do {
+      const d = await get('/api/ingredients', { page, per_page: this.PER_PAGE, sort: 'name' });
+      items = items.concat(d.data || []);
+      last = d.meta?.last_page || 1;
+      page++;
+    } while (page <= last);
+    return items;
+  },
+
+  // BA has no separate categories: an ingredient's category is its one parent
+  // ingredient. List those already used as parents first, then everything else.
+  _categoryOptions(i, all) {
+    const path = (x) => (x.materialized_path || '').split('/').filter(Boolean).map(Number);
+    const parentIds = new Set(all.map((x) => path(x).at(-1)));
+    const current = i?.hierarchy?.parent_ingredient?.id;
+    // An ingredient can't sit under itself or its own descendants.
+    const allowed = all.filter((x) => !i || (x.id !== i.id && !path(x).includes(i.id)));
+    const group = (label, items) =>
+      `<optgroup label="${label}">${items
+        .map(
+          (x) =>
+            `<option value="${x.id}" ${x.id === current ? 'selected' : ''}>${escHtml(x.name)}</option>`
+        )
+        .join('')}</optgroup>`;
+    return (
+      '<option value="">None</option>' +
+      group(
+        'Categories',
+        allowed.filter((x) => parentIds.has(x.id))
+      ) +
+      group(
+        'Other ingredients',
+        allowed.filter((x) => !parentIds.has(x.id))
+      )
+    );
+  },
+
+  _showForm(i, all) {
     const title = i ? `Edit: ${i.name}` : 'New Ingredient';
     const imgSection = ImageField.html('if', {
       images: i?.images,
@@ -2293,8 +2336,26 @@ const Ingredients = {
       title,
       `<div class="form-group"><label class="form-label">Name *</label>
         <input class="text-input" id="if-name" value="${escHtml(i?.name || '')}" placeholder="Ingredient name"></div>
-      <div class="form-group"><label class="form-label">Category</label>
-        <input class="text-input" id="if-category" value="${escHtml(i?.category?.name || '')}" placeholder="e.g. Spirits"></div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Category</label>
+          <select class="text-input" id="if-category">${this._categoryOptions(i, all)}</select></div>
+        <div class="form-group"><label class="form-label">ABV %</label>
+          <input class="text-input" id="if-strength" type="number" min="0" max="100" step="any" value="${i?.strength ?? ''}" placeholder="0"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Origin</label>
+          <input class="text-input" id="if-origin" value="${escHtml(i?.origin || '')}" placeholder="e.g. Mexico"></div>
+        <div class="form-group"><label class="form-label">Distillery</label>
+          <input class="text-input" id="if-distillery" value="${escHtml(i?.distillery || '')}"></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Unit</label>
+          <input class="text-input" id="if-units" value="${escHtml(i?.units || '')}" placeholder="e.g. ml"></div>
+        <div class="form-group"><label class="form-label">Sugar</label>
+          <input class="text-input" id="if-sugar" type="number" min="0" step="any" value="${i?.sugar_g_per_ml ?? ''}" placeholder="g/ml"></div>
+        <div class="form-group"><label class="form-label">Acidity</label>
+          <input class="text-input" id="if-acidity" type="number" min="0" step="any" value="${i?.acidity ?? ''}"></div>
+      </div>
       <div class="form-group"><label class="form-label">Color (hex)</label>
         <input class="text-input" id="if-color" value="${escHtml(i?.color || '')}" placeholder="#ffffff"></div>
       <div class="form-group"><label class="form-label">Description</label>
@@ -2321,19 +2382,37 @@ const Ingredients = {
       Toast.err('Name is required');
       return;
     }
+    if (['if-strength', 'if-sugar', 'if-acidity'].some((f) => el(f)?.checkValidity() === false)) {
+      Toast.err('ABV must be 0–100; sugar and acidity must be positive numbers');
+      return;
+    }
 
+    // BA's PUT replaces the whole ingredient and resets anything left out, so
+    // start from what it has now. The kiosk form only offers some of the fields.
+    let old = {};
     let imageId;
     try {
+      if (id) old = (await get(`/api/ingredients/${id}`)).data;
       imageId = await ImageField.upload('if');
     } catch (e) {
       Toast.err(e.message);
       return;
     }
 
+    const field = (f, current) => (el(f) ? el(f).value.trim() || null : (current ?? null));
     const body = {
       name,
       description: el('if-desc').value.trim(),
       color: el('if-color').value.trim(),
+      strength: Number(field('if-strength', old.strength)),
+      parent_ingredient_id: field('if-category', old.hierarchy?.parent_ingredient?.id),
+      origin: field('if-origin', old.origin),
+      distillery: field('if-distillery', old.distillery),
+      units: field('if-units', old.units),
+      sugar_g_per_ml: field('if-sugar', old.sugar_g_per_ml),
+      acidity: field('if-acidity', old.acidity),
+      calculator_id: old.calculator_id ?? null,
+      complex_ingredient_part_ids: (old.ingredient_parts || []).map((p) => p.id),
     };
     if (imageId) body.images = [imageId];
     const oldIds = ImageField.existingIds('if');
