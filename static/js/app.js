@@ -1187,6 +1187,7 @@ const Cocktails = {
     const empty = el('cocktail-empty');
     grid.innerHTML = '<div class="loading-row"><div class="spinner"></div></div>';
     this._updateCount(null);
+    el('cocktail-off-shelf')?.classList.add('hidden');
     try {
       let items = [],
         page = 1,
@@ -1198,6 +1199,8 @@ const Cocktails = {
         last = d.meta?.last_page || 1;
         page++;
       } while (page <= last && page <= this.MAX_PAGES);
+
+      this._loadOffShelfCount(seq, items.length);
 
       if (!items.length) {
         grid.innerHTML = '';
@@ -1218,14 +1221,37 @@ const Cocktails = {
     }
   },
 
+  _isFiltered() {
+    return !!(this.query || this.ingredientFilter.length || this.tagFilter.length);
+  },
+
+  // With Shelf only on, tell the user how many more matches it is hiding.
+  async _loadOffShelfCount(seq, shown) {
+    if (!this.shelfOnly || !this._isFiltered()) return;
+    try {
+      const params = { ...this._buildParams(1), per_page: 1 };
+      delete params['filter[on_shelf]'];
+      const d = await get('/api/cocktails', params);
+      if (seq !== this._seq) return;
+      const n = (d.meta?.total || 0) - shown;
+      if (n <= 0) return;
+      el('cocktail-off-shelf-text').textContent =
+        `${n} ${shown ? 'more ' : ''}${n === 1 ? 'match' : 'matches'} not on your shelf`;
+      el('cocktail-off-shelf').classList.remove('hidden');
+    } catch (e) {
+      /* silent — the shelf results still stand on their own */
+    }
+  },
+
   _showEmpty() {
     const empty = el('cocktail-empty');
     empty.classList.remove('hidden');
-    const filtered = this.query || this.ingredientFilter.length || this.tagFilter.length;
     empty.querySelector('p').textContent =
-      this.shelfOnly && !filtered
+      this.shelfOnly && !this._isFiltered()
         ? 'Nothing you can make yet. Add ingredients to your shelf, or turn off Shelf only to see the whole book.'
-        : 'No cocktails match these filters.';
+        : this.shelfOnly
+          ? 'Nothing on your shelf matches these filters.'
+          : 'No cocktails match these filters.';
   },
 
   _updateCount(n) {
