@@ -998,6 +998,169 @@ const IngredientPicker = {
   },
 };
 
+// ── Batch recipes: per-drink view ──────────────────────────────────────────
+
+const BatchView = {
+  // Volumes only; anything else ("4 whole", "2 dash") can't be poured per drink.
+  ML: {
+    ml: 1,
+    cl: 10,
+    oz: 30,
+    cup: 240,
+    cups: 240,
+    tbsp: 15,
+    tablespoon: 15,
+    tablespoons: 15,
+    tsp: 5,
+    teaspoon: 5,
+    teaspoons: 5,
+    barspoon: 5,
+    shot: 30,
+    part: 30,
+    l: 1000,
+    pint: 480,
+    pints: 480,
+    quart: 960,
+    quarts: 960,
+    gallon: 3840,
+    gallons: 3840,
+  },
+  MIN_ML: 30 / 16, // rounds to less than ⅛ oz
+
+  // Last view used on this device, per recipe: { [cocktail id]: 'batch' | 'drink' }
+  _modes() {
+    return JSON.parse(localStorage.getItem('sugar-rim-batch-modes') || '{}');
+  },
+
+  isPerDrink(c) {
+    return !!c.batch?.setup && this._modes()[c.id] === 'drink';
+  },
+
+  setMode(mode) {
+    const c = Cocktails.currentData;
+    if (mode === 'drink' && !c.batch.setup) return this.showSetup();
+    localStorage.setItem(
+      'sugar-rim-batch-modes',
+      JSON.stringify({ ...this._modes(), [c.id]: mode })
+    );
+    Cocktails._servings = 1;
+    Cocktails._renderDetail(c);
+  },
+
+  // Eighths of an ounce, not UnitPref's quarters: over a whole batch the
+  // coarser rounding runs out of an ingredient several drinks early.
+  _fmt(ml) {
+    if (UnitPref.get() === 'ml') return `${Math.round(ml)} ml`;
+    const eighths = Math.round((ml / 30) * 8);
+    const whole = Math.floor(eighths / 8);
+    const frac = ['', '⅛', '¼', '⅜', '½', '⅝', '¾', '⅞'][eighths % 8];
+    return `${[whole || '', frac].filter(Boolean).join(' ') || '0'} oz`;
+  },
+
+  // Split the recipe into what's poured per drink and what only makes sense
+  // for the whole batch. The made-ahead item replaces the lines that went in it.
+  split(c) {
+    const { servings, prep } = c.batch.setup;
+    const inPrep = (i) => !!prep?.ingredient_ids.includes(i.ingredient?.id);
+    const lines = c.ingredients || [];
+    const pour = [];
+    const whole = [];
+    if (lines.some(inPrep)) {
+      pour.push({
+        name: prep.name,
+        note: 'made ahead',
+        ml: (prep.amount * this.ML[prep.units]) / servings,
+      });
+    }
+    lines
+      .filter((i) => !inPrep(i))
+      .forEach((i) => {
+        const ml = (i.amount * (this.ML[(i.units || '').toLowerCase().trim()] || 0)) / servings;
+        if (ml >= this.MIN_ML)
+          pour.push({ name: i.ingredient?.name || '', note: i.note, ml, line: i });
+        else whole.push(i);
+      });
+    return { pour, whole };
+  },
+
+  controls(c) {
+    if (!c.batch) return '';
+    const drink = this.isPerDrink(c);
+    const btn = (mode, label) =>
+      `<button class="shelf-toggle-btn ${drink === (mode === 'drink') ? 'shelf-active' : ''}" onclick="App.batchView.setMode('${mode}')">${label}</button>`;
+    let info = '';
+    if (drink) {
+      const { servings } = c.batch.setup;
+      const size = this.split(c)
+        .pour.filter((p) => !/\bice\b/i.test(p.name))
+        .reduce((sum, p) => sum + p.ml, 0);
+      info = `<button class="btn btn-ghost batch-setup-btn" onclick="App.batchView.showSetup()" title="Change">Makes ${servings} ✎</button>
+        <span class="batch-size">about ${this._fmt(size)} each, before ice</span>`;
+    }
+    return `<div class="batch-controls">${btn('batch', 'Batch')}${btn('drink', 'Per drink')}${info}</div>`;
+  },
+
+  showSetup() {
+    const c = Cocktails.currentData;
+    const { servings = '', prep = null } = c.batch.setup || {};
+    const items = new Map((c.ingredients || []).map((i) => [i.ingredient?.id, i.ingredient?.name]));
+    const units = prep?.units || UnitPref.get();
+    Modal.open(
+      `Per drink: ${c.name}`,
+      `<div class="form-group"><label class="form-label">Drinks this batch makes</label>
+        <input class="text-input" id="bs-servings" type="number" min="1" max="500" step="1" inputmode="numeric" value="${servings}" placeholder="e.g. 16"></div>
+      <div class="form-group"><label class="form-label">Made ahead (optional)</label>
+        <p class="batch-hint">Tick what goes into a syrup or mix you make first. It shows as one ingredient.</p>
+        <div class="batch-picks">${[...items]
+          .map(
+            ([id, name]) =>
+              `<label class="toggle-label"><input type="checkbox" value="${id}" ${prep?.ingredient_ids.includes(id) ? 'checked' : ''}> ${escHtml(name)}</label>`
+          )
+          .join('')}</div></div>
+      <div class="form-group"><label class="form-label">Call it</label>
+        <input class="text-input" id="bs-name" maxlength="80" value="${escHtml(prep?.name || '')}" placeholder="e.g. Spiced syrup"></div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">It made</label>
+          <input class="text-input" id="bs-amount" type="number" min="0" step="any" inputmode="decimal" value="${prep?.amount ?? ''}" placeholder="e.g. 10"></div>
+        <div class="form-group"><label class="form-label">Unit</label>
+          <select class="text-input" id="bs-units">${['oz', 'ml']
+            .map((u) => `<option ${u === units ? 'selected' : ''}>${u}</option>`)
+            .join('')}</select></div>
+      </div>`,
+      `<button class="btn btn-ghost" onclick="App.modal.close()">Cancel</button>
+       <button class="btn btn-primary" onclick="App.batchView.saveSetup()">Save</button>`
+    );
+    el('bs-servings').focus();
+  },
+
+  async saveSetup() {
+    const c = Cocktails.currentData;
+    const ids = [...document.querySelectorAll('.batch-picks input:checked')].map((i) =>
+      Number(i.value)
+    );
+    const name = el('bs-name').value.trim();
+    const amount = Number(el('bs-amount').value);
+    if (!ids.length && (name || amount)) {
+      Toast.err('Tick what went into the made-ahead item, or clear its name and amount');
+      return;
+    }
+    try {
+      const d = await put(`/api/cocktails/${c.id}/batch`, {
+        servings: Number(el('bs-servings').value),
+        prep: ids.length
+          ? { name, amount, units: el('bs-units').value, ingredient_ids: ids }
+          : null,
+      });
+      c.batch.setup = d.data;
+    } catch (e) {
+      Toast.err(e.message);
+      return;
+    }
+    Modal.close();
+    this.setMode('drink');
+  },
+};
+
 // ── Cocktails ──────────────────────────────────────────────────────────────
 
 const Cocktails = {
@@ -1443,13 +1606,28 @@ const Cocktails = {
       <button class="servings-btn" onclick="App.cocktails.setServings(${s + 1})">+</button>
     </div>`;
 
-    const ings = (c.ingredients || [])
+    const shelfDot = (i) => {
+      const onShelf = isOnShelf(i.ingredient_id ?? i.ingredient?.id, i.ingredient);
+      return `<span class="ing-dot ${onShelf ? 'ing-dot-on' : 'ing-dot-off'}" title="${onShelf ? 'On shelf' : 'Not on shelf'}"></span>`;
+    };
+    const perDrink = BatchView.isPerDrink(c) ? BatchView.split(c) : null;
+    const pourRows = (perDrink?.pour || [])
+      .map(
+        (p) => `<div class="ingredient-row">
+        ${p.line ? shelfDot(p.line) : '<span class="ing-dot ing-dot-on" title="Made ahead"></span>'}
+        <span class="ing-amount">${BatchView._fmt(p.ml * s)}</span>
+        <span class="ing-name">${escHtml(p.name)}${p.note ? `<span class="ing-note">${escHtml(p.note)}</span>` : ''}</span>
+      </div>`
+      )
+      .join('');
+
+    const rows = (perDrink ? perDrink.whole : c.ingredients || [])
       .map((i) => {
-        const ingId = i.ingredient_id ?? i.ingredient?.id;
-        const onShelf = isOnShelf(ingId, i.ingredient);
-        const dot = `<span class="ing-dot ${onShelf ? 'ing-dot-on' : 'ing-dot-off'}" title="${onShelf ? 'On shelf' : 'Not on shelf'}"></span>`;
+        const dot = shelfDot(i);
         const scaled =
-          i.amount && !isNaN(parseFloat(i.amount)) ? parseFloat(i.amount) * s : i.amount;
+          i.amount && !isNaN(parseFloat(i.amount))
+            ? parseFloat(i.amount) * (perDrink ? 1 : s)
+            : i.amount;
         const { amount: amt, unit: unt } = UnitPref.convert(scaled, i.units);
         const amtStr = i.amount ? `${amt} ${unt}`.trim() : '';
         const note = i.note ? `<span class="ing-note">${escHtml(i.note)}</span>` : '';
@@ -1460,6 +1638,10 @@ const Cocktails = {
       </div>`;
       })
       .join('');
+    const ings =
+      pourRows +
+      (perDrink && rows ? '<h4 class="batch-whole">For the whole batch</h4>' : '') +
+      rows;
 
     const tags = (c.tags || [])
       .map((t) => `<span class="tag">${escHtml(t.name || t)}</span>`)
@@ -1493,6 +1675,7 @@ const Cocktails = {
     const ingsSection = `
       <div class="detail-section">
         <div class="detail-section-header"><h3>Ingredients</h3>${stepper}</div>
+        ${BatchView.controls(c)}
         ${ings || '<p style="color:var(--text-dim)">None listed</p>'}
       </div>`;
 
@@ -4591,6 +4774,7 @@ const App = {
   modal: Modal,
   auth: Auth,
   shelf: Shelf,
+  batchView: BatchView,
   cocktails: Cocktails,
   importer: Importer,
   favorites: Favorites,

@@ -236,6 +236,9 @@ coverage.xml
 
 # Published holiday menu snapshot (lives beside .env)
 /menu/
+
+# Per-drink setups for batch recipes (lives beside .env)
+/batch.json
 .bmad-loop/runs/
 .bmad-loop/cache/
 .bmad-loop/policy.toml
