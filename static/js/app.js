@@ -1212,6 +1212,7 @@ const Cocktails = {
       grid.innerHTML = items.map((c) => this._card(c)).join('');
       grid.scrollTop = 0;
       this._updateCount(items.length);
+      this._loadShelfBadges(seq, items);
     } catch (e) {
       if (seq !== this._seq) return;
       grid.innerHTML = '';
@@ -1223,6 +1224,39 @@ const Cocktails = {
 
   _isFiltered() {
     return !!(this.query || this.ingredientFilter.length || this.tagFilter.length);
+  },
+
+  // After a search, badge each card with whether the shelf covers it. List
+  // items don't say, so ask for the same search limited to the shelf.
+  async _loadShelfBadges(seq, items) {
+    if (!this._isFiltered()) return;
+    try {
+      let shelfItems = this.shelfOnly ? items : [];
+      if (!this.shelfOnly) {
+        let page = 1,
+          last = 1;
+        do {
+          const params = { ...this._buildParams(page), 'filter[on_shelf]': true };
+          const d = await get('/api/cocktails', params);
+          if (seq !== this._seq) return;
+          shelfItems = shelfItems.concat(d.data || []);
+          last = d.meta?.last_page || 1;
+          page++;
+        } while (page <= last && page <= this.MAX_PAGES);
+      }
+      const makeable = new Set(shelfItems.map((c) => c.id));
+      document.querySelectorAll('#cocktail-list .cocktail-card').forEach((card) => {
+        const can = makeable.has(Number(card.dataset.id));
+        card
+          .querySelector('.cocktail-thumb-wrap')
+          .insertAdjacentHTML(
+            'beforeend',
+            `<span class="card-shelf-badge ${can ? 'can-make' : 'cannot-make'}">${can ? '✓ Can make' : '✕ Missing'}</span>`
+          );
+      });
+    } catch (e) {
+      /* silent — no badge is better than a wrong one */
+    }
   },
 
   // With Shelf only on, tell the user how many more matches it is hiding.
