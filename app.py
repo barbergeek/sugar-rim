@@ -21,6 +21,7 @@ from dotenv import dotenv_values, set_key
 from PIL import Image, ImageChops, ImageDraw, ImageFilter
 
 import abv
+import batch
 import menu
 import menu_suggest
 import scrapers
@@ -494,8 +495,42 @@ def cocktail(id_or_slug):
         and isinstance(data.get("data"), dict)
     ):
         _apply_abv_estimates([data["data"]])
+        data["data"]["batch"] = _batch_info(data["data"])
         return jsonify(data), status
     return resp, status
+
+
+def _batch_info(cocktail):
+    """{"setup": saved per-drink setup or None} for a batch recipe, else None."""
+    try:
+        setup = batch.load(ENV_PATH).get(str(cocktail.get("id")))
+    except (OSError, ValueError) as e:
+        app.logger.warning("Ignoring unreadable batch.json: %s", e)
+        setup = None
+    return {"setup": setup} if setup or menu.is_batch(cocktail) else None
+
+
+@app.route("/api/cocktails/<int:cid>/batch", methods=["PUT"])
+def save_batch_setup(cid):
+    # BA's own lookup is the auth check: it needs a valid login that can see
+    # this recipe.
+    resp, status = proxy("GET", f"/cocktails/{cid}")
+    if not 200 <= status < 300:
+        return resp, status
+    lines = resp.get_json()["data"].get("ingredients") or []
+    try:
+        setup = batch.clean(
+            request.get_json(force=True, silent=True),
+            {(line.get("ingredient") or {}).get("id") for line in lines} - {None},
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 422
+    try:
+        batch.save(ENV_PATH, cid, setup)
+    except (OSError, ValueError):
+        app.logger.exception("Could not save batch.json")
+        return jsonify({"error": "Could not save the per-drink setup"}), 500
+    return jsonify({"data": setup})
 
 
 def _apply_abv_estimates(cocktails):

@@ -631,6 +631,33 @@ select.text-input option {
   text-align: center;
 }
 
+/* Batch recipes: Batch / Per drink switch */
+.batch-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.batch-size,
+.batch-hint {
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+.batch-picks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+  gap: 4px;
+}
+.batch-picks .toggle-label {
+  white-space: normal;
+}
+.batch-whole {
+  margin: 14px 0 4px;
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
 .ingredient-row {
   display: flex;
   align-items: center;
