@@ -390,6 +390,17 @@ def bar_stats(bar_id):
 
 # ── Cocktails ─────────────────────────────────────────────────────────────────
 
+def _has_ingredients(item, wanted):
+    """Whether a listed cocktail uses every wanted ingredient (lowercase, partial names)."""
+    # Use ingredients[].ingredient.name — short_ingredients is always null in list responses.
+    names = [
+        i["ingredient"]["name"].lower()
+        for i in (item.get("ingredients") or [])
+        if i.get("ingredient")
+    ]
+    return all(any(req in n for n in names) for req in wanted)
+
+
 @app.route("/api/cocktails")
 def cocktails():
     params = request.args.to_dict(flat=False)
@@ -397,6 +408,7 @@ def cocktails():
     # Carry image + rating data in the list payload so the UI can render cards
     # without an extra detail fetch per cocktail (no N+1 on complete-set loads).
     params.setdefault("include", ["images,ratings"])
+    ing_filter = [n.lower() for n in params.get("filter[ingredient_name][]", [])]
 
     # Union personal shelf (filter[on_shelf]) and bar stock (filter[bar_shelf]).
     # Fetch all results from both at once, merge, then self-paginate so meta is correct.
@@ -420,17 +432,8 @@ def cocktails():
                     all_items.append(item)
 
             # filter[bar_shelf] ignores filter[ingredient_name][], so post-filter the union.
-            # Use ingredients[].ingredient.name — short_ingredients is always null in list responses.
-            ing_filter = [n.lower() for n in base.get("filter[ingredient_name][]", [])]
             if ing_filter:
-                def _has_ingredients(item):
-                    names = [
-                        i["ingredient"]["name"].lower()
-                        for i in (item.get("ingredients") or [])
-                        if i.get("ingredient")
-                    ]
-                    return all(any(req in n for n in names) for req in ing_filter)
-                all_items = [item for item in all_items if _has_ingredients(item)]
+                all_items = [item for item in all_items if _has_ingredients(item, ing_filter)]
             total     = len(all_items)
             last_page = max(1, math.ceil(total / per_page))
             start     = (page - 1) * per_page
@@ -447,6 +450,36 @@ def cocktails():
             return jsonify(result), 200
         except http.exceptions.ConnectionError:
             return jsonify({"error": "Cannot reach Bar Assistant API."}), 502
+
+    # BA matches any of several ingredient names; we want all of them. Fetch every
+    # cocktail with the first one, keep those with the rest, then self-paginate.
+    if len(ing_filter) > 1:
+        per_page = int((params.get("per_page") or ["30"])[0])
+        page     = int((params.get("page")     or ["1"])[0])
+        fetch = {**params, "filter[ingredient_name][]": ing_filter[:1], "per_page": 500}
+        items, ba_page, last = [], 1, 1
+        try:
+            while ba_page <= last:
+                r = http.get(ba_url("/cocktails"), headers=ba_headers(),
+                             params={**fetch, "page": ba_page}, timeout=15)
+                if not r.ok:
+                    return jsonify({"error": "Bar Assistant lookup failed"}), r.status_code
+                payload = r.json()
+                items += [c for c in payload.get("data") or [] if _has_ingredients(c, ing_filter)]
+                last = (payload.get("meta") or {}).get("last_page") or 1
+                ba_page += 1
+        except http.exceptions.ConnectionError:
+            return jsonify({"error": "Cannot reach Bar Assistant API."}), 502
+        start = (page - 1) * per_page
+        return jsonify({
+            "data": items[start:start + per_page],
+            "meta": {
+                "total":        len(items),
+                "per_page":     per_page,
+                "current_page": page,
+                "last_page":    max(1, math.ceil(len(items) / per_page)),
+            },
+        }), 200
 
     return proxy("GET", "/cocktails", params=params)
 
