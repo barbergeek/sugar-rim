@@ -797,6 +797,9 @@ select.text-input option {
 .hm-drink-row > span {
   flex: 1;
 }
+.hm-drink-row > .cf-ing-handle {
+  flex: none;
+}
 
 /* ── Manage grid ──────────────────────────────────────────── */
 .manage-grid {
