@@ -4381,7 +4381,7 @@ const HolidayMenu = {
     this._showDrinks(state.menu);
   },
 
-  // The drinks on the menu, each removable, plus a search to add more.
+  // The drinks on the menu, each draggable and removable, plus a search to add more.
   _showDrinks(col) {
     const list = el('hm-drinks');
     if (!list) return;
@@ -4391,13 +4391,49 @@ const HolidayMenu = {
     list.innerHTML = col.drinks.length
       ? col.drinks
           .map(
-            (d) => `<div class="hm-drink"><div class="hm-drink-row"><span>${escHtml(d.name)}</span>
+            (
+              d
+            ) => `<div class="hm-drink" data-id="${d.id}"><div class="hm-drink-row"><span class="cf-ing-handle material-symbols-rounded" title="Drag to reorder">drag_indicator</span><span>${escHtml(d.name)}</span>
               <button type="button" class="btn btn-ghost btn-sm" style="padding:4px 10px;font-size:0.8rem" onclick="App.holidayMenu.toggleRecipe(${d.id}, 'menu')">Recipe ${open.has(d.id) ? '▴' : '▾'}</button>
               <button class="btn btn-ghost" title="Take off the menu" onclick="App.holidayMenu.setDrink(${d.id}, false)">✕</button></div>
               ${open.has(d.id) ? this._recipeHtml(d.id, recipeErr) : ''}</div>`
           )
           .join('')
       : `<div class="cfg-status">“${escHtml(col.title)}” has no drinks yet. Add some below.</div>`;
+    // The list element outlives its rows, so one Sortable covers every redraw.
+    if (typeof Sortable !== 'undefined' && !Sortable.get(list)) {
+      Sortable.create(list, {
+        handle: '.cf-ing-handle',
+        draggable: '.hm-drink',
+        animation: 150,
+        onEnd: (e) => e.oldIndex !== e.newIndex && this._saveOrder(list),
+      });
+    }
+  },
+
+  async _saveOrder(list) {
+    const status = el('cfg-menu-status');
+    const sortable = Sortable.get(list);
+    status.className = 'cfg-status';
+    status.textContent = 'Saving order…';
+    sortable.option('disabled', true); // one save at a time, so they can't land out of order
+    try {
+      const state = await post('/api/menu/cocktails/set', {
+        cocktail_ids: [...list.querySelectorAll('.hm-drink')].map((row) => Number(row.dataset.id)),
+        public_base: location.origin,
+      });
+      this._showMenu(state);
+      if (state.publish_error) {
+        status.className = 'cfg-status err';
+        status.textContent = state.publish_error;
+      }
+    } catch (e) {
+      status.className = 'cfg-status err';
+      status.textContent = e.message;
+      this._showDrinks(App.cocktails._menu.menu); // back to the saved order
+    } finally {
+      sortable.option('disabled', false);
+    }
   },
 
   search() {
